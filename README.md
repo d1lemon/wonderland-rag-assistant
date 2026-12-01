@@ -7,6 +7,8 @@ The application retrieves relevant passages from a processed Project Gutenberg
 corpus, then asks a language model to provide a concise answer grounded only
 in those retrieved passages.
 
+Dataset:   Telco Customer Churn
+
 ## Features
 
 - Retrieval-Augmented Generation workflow
