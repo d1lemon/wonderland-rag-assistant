@@ -254,8 +254,9 @@ class WonderlandRAGService:
             response = self.groq_client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=400,
+                max_completion_tokens=1024,
                 temperature=0.2,
+                reasoning_effort="low",
             )
 
             choice = response.choices[0]

@@ -142,7 +142,9 @@ def test_generate_answer_returns_valid_grounded_response_on_first_attempt():
     assert answer == valid_answer()
     assert len(calls) == 1
     assert calls[0]["model"] == GROQ_MODEL
-    assert calls[0]["max_tokens"] == 400
+    assert calls[0]["max_completion_tokens"] == 1024
+    assert calls[0]["reasoning_effort"] == "low"
+    assert "max_tokens" not in calls[0]
     assert calls[0]["temperature"] == 0.2
 
 
