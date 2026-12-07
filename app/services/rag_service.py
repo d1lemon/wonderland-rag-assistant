@@ -185,7 +185,7 @@ class WonderlandRAGService:
             chapter_number = chunk["metadata"]["chapter_number"]
             chunk_text = chunk["text"]
             context_parts.append(
-                f"[Chunk ID: {chunk_id} | Chapter {chapter_number}]\n"
+                f"[{chunk_id}] (Chapter {chapter_number})\n"
                 f"{chunk_text}"
             )
 
@@ -198,13 +198,17 @@ class WonderlandRAGService:
     Do not use outside knowledge or invent details.
     Answer only when the supplied passages clearly support it.
 
-    For every factual claim, cite one or more supporting source chunk IDs
-    using exactly this format: [chunk-id].
-    Use only chunk IDs shown in the supplied source passages.
-    Do not use chapter citations, a citations heading, source labels, or
-    any text inside citation brackets other than a chunk ID.
+    Each passage starts with a label in square brackets. After every
+    factual claim, cite the passage that supports it by copying that
+    passage's label exactly, including the square brackets.
+    Do not cite chapters and do not put any other text inside square
+    brackets.
 
-    End every answer with exactly one final line:
+    If the passages do not clearly answer the question, reply with exactly
+    this sentence and nothing else, with no citation:
+    "{INSUFFICIENT_EVIDENCE_ANSWER}"
+
+    Otherwise, end your answer with exactly one final line:
     "{EDUCATIONAL_DISCLAIMER}"
 
     Question:
@@ -242,6 +246,10 @@ class WonderlandRAGService:
             for citation_id in citation_ids
         )
 
+    def is_refusal(self, answer: str) -> bool:
+        body = answer.strip().removesuffix(EDUCATIONAL_DISCLAIMER).strip()
+        return body == INSUFFICIENT_EVIDENCE_ANSWER
+
     def generate_answer(
         self,
         question: str,
@@ -262,22 +270,27 @@ class WonderlandRAGService:
             choice = response.choices[0]
             content = (choice.message.content or "").strip()
             finish_reason = choice.finish_reason
-            valid_contract = bool(content) and (
-                finish_reason != "length"
-                and self.validate_grounded_answer(content, retrieved_chunks)
-            )
 
-            if valid_contract:
-                return content
+            if content and finish_reason != "length":
+                if EDUCATIONAL_DISCLAIMER not in content:
+                    content = f"{content}\n\n{EDUCATIONAL_DISCLAIMER}"
+
+                if self.is_refusal(content):
+                    return (
+                        f"{INSUFFICIENT_EVIDENCE_ANSWER}\n\n"
+                        f"{EDUCATIONAL_DISCLAIMER}"
+                    )
+
+                if self.validate_grounded_answer(content, retrieved_chunks):
+                    return content
 
             logger.warning(
                 "Groq generation invalid | attempt=%s/%s | "
-                "finish_reason=%s | content_empty=%s | contract_valid=%s",
+                "finish_reason=%s | content_empty=%s",
                 attempt,
                 max_attempts,
                 finish_reason,
                 not bool(content),
-                valid_contract,
             )
 
         raise RuntimeError(
@@ -365,7 +378,11 @@ class WonderlandRAGService:
                 question=question,
                 retrieved_chunks=retrieved_chunks,
             )
-            answer_status = "grounded"
+            answer_status = (
+                "insufficient_evidence"
+                if self.is_refusal(answer)
+                else "grounded"
+            )
         except RuntimeError as error:
             logger.info(
                 "Grounded-answer contract failed | reason=%s",
