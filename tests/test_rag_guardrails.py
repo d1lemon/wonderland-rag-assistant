@@ -360,4 +360,121 @@ def test_build_prompt_preserves_complete_source_passages(prefix_length):
 
     assert chunk["text"] in prompt
     assert final_sentence in prompt
-    assert "[Chunk ID: test-chunk-001 | Chapter I]" in prompt
+    assert "[test-chunk-001] (Chapter I)" in prompt
+
+
+# --- candidate refusal-path tests ---
+
+
+def test_is_refusal_recognizes_exact_refusal_sentence():
+    service = make_service_without_initialization()
+
+    assert service.is_refusal(INSUFFICIENT_EVIDENCE_ANSWER) is True
+    assert service.is_refusal(
+        f"{INSUFFICIENT_EVIDENCE_ANSWER}\n\n{EDUCATIONAL_DISCLAIMER}"
+    ) is True
+
+
+def test_is_refusal_rejects_grounded_or_extended_answers():
+    service = make_service_without_initialization()
+
+    assert service.is_refusal(valid_answer()) is False
+    assert service.is_refusal(
+        f"{INSUFFICIENT_EVIDENCE_ANSWER} Alice follows the White Rabbit."
+    ) is False
+
+
+def test_generate_answer_returns_refusal_on_first_attempt_without_retry():
+    service = make_service_without_initialization()
+    service.groq_client = FakeGroqClient([
+        make_completion(INSUFFICIENT_EVIDENCE_ANSWER, "stop"),
+    ])
+
+    answer = service.generate_answer(
+        question="What are the names of Dinah's kittens?",
+        retrieved_chunks=[make_chunk(0.1)],
+    )
+
+    assert answer == (
+        f"{INSUFFICIENT_EVIDENCE_ANSWER}\n\n{EDUCATIONAL_DISCLAIMER}"
+    )
+    assert len(service.groq_client.chat.completions.calls) == 1
+
+
+def test_generate_answer_appends_missing_disclaimer_to_cited_answer():
+    service = make_service_without_initialization()
+    service.groq_client = FakeGroqClient([
+        make_completion(
+            "Alice follows the White Rabbit. [test-chunk-001]", "stop"
+        ),
+    ])
+
+    answer = service.generate_answer(
+        question="Who does Alice follow?",
+        retrieved_chunks=[make_chunk(0.1)],
+    )
+
+    assert answer == (
+        "Alice follows the White Rabbit. [test-chunk-001]\n\n"
+        f"{EDUCATIONAL_DISCLAIMER}"
+    )
+    assert len(service.groq_client.chat.completions.calls) == 1
+
+
+def test_answer_question_reports_insufficient_status_for_model_refusal(
+    monkeypatch,
+):
+    service = make_service_without_initialization()
+    chunk = make_chunk(0.1)
+    service.groq_client = FakeGroqClient([
+        make_completion(INSUFFICIENT_EVIDENCE_ANSWER, "stop"),
+    ])
+    monkeypatch.setattr(
+        service, "retrieve", lambda question, top_k: [chunk]
+    )
+
+    result = service.answer_question(
+        question="What are the names of Dinah's kittens?",
+        top_k=1,
+    )
+
+    assert result["answer_status"] == "insufficient_evidence"
+    assert result["answer"] == (
+        f"{INSUFFICIENT_EVIDENCE_ANSWER}\n\n{EDUCATIONAL_DISCLAIMER}"
+    )
+    assert len(service.groq_client.chat.completions.calls) == 1
+
+
+def test_answer_question_reports_grounded_status_for_valid_answer(
+    monkeypatch,
+):
+    service = make_service_without_initialization()
+    chunk = make_chunk(0.1)
+    service.groq_client = FakeGroqClient([
+        make_completion(valid_answer(), "stop"),
+    ])
+    monkeypatch.setattr(
+        service, "retrieve", lambda question, top_k: [chunk]
+    )
+
+    result = service.answer_question(question="Who does Alice follow?", top_k=1)
+
+    assert result["answer_status"] == "grounded"
+    assert result["answer"] == valid_answer()
+    assert len(service.groq_client.chat.completions.calls) == 1
+
+
+def test_build_prompt_labels_passages_with_bare_chunk_id_and_refusal_rule():
+    service = make_service_without_initialization()
+
+    prompt = service.build_prompt(
+        question="Who does Alice follow?",
+        retrieved_chunks=[make_chunk(0.1)],
+    )
+
+    assert (
+        "[test-chunk-001] (Chapter I)\nAlice follows the White Rabbit."
+        in prompt
+    )
+    assert "Chunk ID:" not in prompt
+    assert INSUFFICIENT_EVIDENCE_ANSWER in prompt
